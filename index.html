@@ -1,0 +1,357 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Sổ sức khỏe YHGD (Offline)</title>
+  <link rel="manifest" href="manifest.webmanifest" />
+  <meta name="theme-color" content="#28659C" />
+  <style>
+    :root { --pri:#28659C; --bg:#f6f9fc; --text:#1f2937; --card:#ffffff; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial; background:var(--bg); color:var(--text); }
+    header { position:sticky; top:0; background:var(--card); border-bottom:1px solid #e5e7eb; padding:12px 16px; display:flex; align-items:center; gap:12px; z-index:10; }
+    header .title { font-weight:700; color:var(--pri); font-size:18px; }
+    header .spacer { flex:1; }
+    header button.install { border:1px solid var(--pri); background:#fff; color:var(--pri); padding:8px 12px; border-radius:12px; cursor:pointer; }
+    main { padding:16px; max-width:1200px; margin:0 auto; }
+    .tabs { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px; }
+    .tab-btn { padding:8px 12px; border-radius:999px; background:#e5eef7; color:#0f172a; border:none; cursor:pointer; }
+    .tab-btn.active { background:var(--pri); color:#fff; }
+    .card { background:var(--card); border:1px solid #e5e7eb; border-radius:16px; padding:16px; box-shadow: 0 6px 18px rgba(0,0,0,0.04); }
+    .grid { display:grid; gap:12px; }
+    @media (min-width: 768px) { .grid.cols-2{ grid-template-columns: repeat(2, minmax(0,1fr)); } }
+    label { font-size:13px; color:#334155; display:block; margin-bottom:6px; }
+    input, select, textarea { width:100%; padding:10px; border:1px solid #d1d5db; border-radius:12px; background:#fff; font-size:14px; }
+    table { width:100%; border-collapse: collapse; margin-top:8px; }
+    th, td { padding:8px; border-bottom:1px solid #e5e7eb; text-align:left; font-size: 14px; }
+    .toolbar { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:10px; }
+    .btn { border:1px solid #cbd5e1; background:#fff; padding:8px 10px; border-radius:10px; cursor:pointer; }
+    .btn.primary { background:var(--pri); color:#fff; border-color:var(--pri); }
+    .hint { font-size:12px; color:#64748b; }
+    footer { text-align:center; padding:24px; color:#64748b; }
+
+    /* Modal & overlay (scrollable content) */
+    .overlay { position:fixed; inset:0; background:rgba(2,6,23,0.5); display:flex; align-items:center; justify-content:center; padding:20px; z-index:50; }
+    .modal { background:var(--card); border-radius:12px; width:100%; max-width:980px; max-height:90vh; overflow:hidden; display:flex; flex-direction:column; }
+    .modal .modal-body { padding:16px; overflow-y:auto; } /* scrollable */
+    .modal .modal-footer { padding:12px 16px; border-top:1px solid #e5e7eb; display:flex; gap:8px; justify-content:flex-end; }
+    .form-row { margin-bottom:10px; }
+
+    /* Responsive tweaks */
+    @media (max-width:600px){
+      .modal { max-width:100%; border-radius:10px; }
+      header .title { font-size:16px; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <img src="assets/icons/icon-192.png" alt="logo" width="32" height="32"/>
+    <div class="title">Sổ sức khỏe YHGD (Offline)</div>
+    <div class="spacer"></div>
+    <button class="install" id="btnInstall" hidden>Cài đặt</button>
+  </header>
+
+  <main>
+    <div class="tabs" id="tabs"></div>
+    <section class="card" id="content"></section>
+    <footer>
+      <div class="hint">Dữ liệu lưu cục bộ (localStorage). Hãy thường xuyên <b>Xuất sao lưu</b> để tránh mất dữ liệu.</div>
+    </footer>
+  </main>
+
+  <script>
+    // --- PWA install prompt ---
+    let deferredPrompt = null;
+    const btnInstall = document.getElementById('btnInstall');
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      deferredPrompt = e;
+      btnInstall.hidden = false;
+    });
+    btnInstall?.addEventListener('click', async () => {
+      if (!deferredPrompt) return;
+      deferredPrompt.prompt();
+      await deferredPrompt.userChoice;
+      deferredPrompt = null;
+      btnInstall.hidden = true;
+    });
+
+    // Register Service Worker
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('./service-worker.js');
+    }
+
+    // --- Cửa hàng dữ liệu (localStorage) ---
+    const STORE_KEYS = {
+      Ho_gia_dinh: 'yhgd_ho_gia_dinh',
+      Ca_nhan: 'yhgd_ca_nhan',
+      Danh_muc_van_de: 'yhgd_problem_list',
+      Ke_hoach_cham_soc: 'yhgd_care_plan',
+      Benh_man: 'yhgd_benh_man',
+      Nhom_dac_thu: 'yhgd_nhom_dac_thu',
+      Tham_ho: 'yhgd_tham_ho',
+      Chuyen_tuyen: 'yhgd_chuyen_tuyen',
+      Bao_cao_thang: 'yhgd_bao_cao_thang'
+    };
+
+    const SCHEMAS = {
+      Ho_gia_dinh: ["Ma_ho","Dia_chi","Thanh_vien","Nguy_co_Moi_truong","Nghe_nghiep","Nuoc_sach","Ve_sinh"],
+      Ca_nhan: ["Ma_ho","Ho_ten","Nam_sinh","Gioi","CCCD","Dien_thoai","Nguoi_lien_he","Tien_su_gia_dinh","Tien_su_ban_than","Di_ung","Nghe_nghiep","Thoi_quen","Chieu_cao_cm","Can_nang_kg","BMI","Vong_eo_cm","HA_tam_thu","HA_tam_truong","Mach","SpO2","Thi_luc","Rang_mieng","Tinh_trang_thai_san","Duong_huyet_doi","HbA1c","Lipid_mau","Chuc_nang_than","HBsAg","HIV_test","Pap_smear_HPV","Tre_em_tiem_chung","Phat_trien_tre"],
+      Danh_muc_van_de: ["Ma_ho","Ho_ten","Ngay","Chan_doan_ICD10","Trang_thai","Nguoi_phu_trach","Ghi_chu"],
+      Ke_hoach_cham_soc: ["Ma_ho","Ho_ten","Van_de","Muc_tieu","Can_thiep","Nguoi_phu_trach","Thoi_diem_danh_gia"],
+      Benh_man: ["Ma_ho","Ho_ten","Benh","Ngay","Chi_so_theo_doi","Thuoc_dang_dung","Tu_van_loi_song","Bien_chung","Ghi_chu"],
+      Nhom_dac_thu: ["Ma_ho","Ho_ten","Nhom","Noi_dung_theo_doi","Ket_qua","Nguoi_phu_trach"],
+      Tham_ho: ["Ma_ho","Ho_ten","Ngay_tham","Nguoi_tham","Muc_dich","Ket_qua","Can_thiep"],
+      Chuyen_tuyen: ["Ma_ho","Ho_ten","Ngay","Chan_doan","Ly_do","Tom_tat_dieu_tri","Phan_hoi_tuyen_tren"],
+      Bao_cao_thang: ["Thang","So_ho_quan_ly","So_ca_nhan","So_benh_man","Ti_le_kiem_soat","So_ca_chuyen_tuyen"]
+    };
+
+    function loadData(key){ return JSON.parse(localStorage.getItem(key) || '[]'); }
+    function saveData(key, data){ localStorage.setItem(key, JSON.stringify(data)); }
+
+    // --- UI Helpers ---
+    function el(tag, attrs={}, ...children){
+      const e = document.createElement(tag);
+      Object.entries(attrs).forEach(([k,v])=>{
+        if (k === 'class') e.className = v;
+        else if (k.startsWith('on') && typeof v === 'function') e.addEventListener(k.substring(2), v);
+        else e.setAttribute(k, v);
+      });
+      children.forEach(c => {
+        if (typeof c === 'string') e.appendChild(document.createTextNode(c));
+        else if (c) e.appendChild(c);
+      });
+      return e;
+    }
+
+    function renderTable(moduleKey){
+      const schema = SCHEMAS[moduleKey];
+      const storeKey = STORE_KEYS[moduleKey];
+      const data = loadData(storeKey);
+
+      const toolbar = el('div', {class:'toolbar'},
+        el('button', {class:'btn primary', onclick:()=>openEditor(moduleKey)}, 'Thêm'),
+        el('button', {class:'btn', onclick:()=>exportJSON(moduleKey)}, 'Xuất JSON'),
+        el('button', {class:'btn', onclick:()=>exportCSV(moduleKey)}, 'Xuất CSV'),
+        el('label', {class:'btn'}, 'Nhập JSON', 
+          el('input', {type:'file', accept:'.json', style:'display:none', onchange:(e)=>importJSON(moduleKey, e.target.files[0])})
+        ),
+        el('label', {class:'btn'}, 'Nhập CSV', 
+          el('input', {type:'file', accept:'.csv', style:'display:none', onchange:(e)=>importCSV(moduleKey, e.target.files[0])})
+        )
+      );
+
+      const table = el('table', {});
+      const thead = el('thead', {},
+        el('tr', {}, ...schema.map(h=>el('th', {}, h)), el('th', {}, ''))
+      );
+      const tbody = el('tbody');
+      data.forEach((row, idx)=>{
+        const tr = el('tr', {},
+          ...schema.map(k=>el('td', {}, row[k] ?? '')),
+          el('td', {},
+            el('button', {class:'btn', onclick:()=>openEditor(moduleKey, idx)}, 'Sửa'),
+            ' ',
+            el('button', {class:'btn', onclick:()=>removeRow(moduleKey, idx)}, 'Xóa')
+          )
+        );
+        tbody.appendChild(tr);
+      });
+      table.append(thead, tbody);
+
+      return el('div', {}, toolbar, table);
+    }
+
+    // Open editor modal with scrollable form body
+    function openEditor(moduleKey, index=null){
+      const schema = SCHEMAS[moduleKey];
+      const storeKey = STORE_KEYS[moduleKey];
+      const data = loadData(storeKey);
+      const row = index!==null ? {...data[index]} : Object.fromEntries(schema.map(k=>[k,'']));
+
+      const form = el('div', {class:'grid cols-2'});
+      schema.forEach(k => {
+        form.appendChild(el('div', {class:'form-row'}, el('label', {}, k), el('input', {value: row[k] || '', oninput:(e)=>row[k]=e.target.value})));
+      });
+
+      const modalBody = el('div', {class:'modal-body'}, form);
+      const modalFooter = el('div', {class:'modal-footer'},
+        el('button', {class:'btn', onclick:()=>document.body.removeChild(overlay)}, 'Đóng'),
+        el('button', {class:'btn primary', onclick:()=>{ if (index!==null) data[index]=row; else data.push(row); saveData(storeKey, data); document.body.removeChild(overlay); navigate(currentTab); }}, 'Lưu')
+      );
+
+      const modal = el('div', {class:'modal'}, modalBody, modalFooter);
+      const overlay = el('div', {class:'overlay'}, modal);
+      document.body.appendChild(overlay);
+      // ensure focus scroll to top of modal on small screens
+      modalBody.scrollTop = 0;
+    }
+
+    function removeRow(moduleKey, index){
+      const storeKey = STORE_KEYS[moduleKey];
+      const data = loadData(storeKey);
+      if (!confirm('Xóa bản ghi này?')) return;
+      data.splice(index,1);
+      saveData(storeKey, data);
+      navigate(currentTab);
+    }
+
+    // --- Import/Export ---
+    function exportJSON(moduleKey){
+      const storeKey = STORE_KEYS[moduleKey];
+      const data = loadData(storeKey);
+      const blob = new Blob([JSON.stringify({module:moduleKey, data}, null, 2)], {type:'application/json'});
+      const a = el('a', {href: URL.createObjectURL(blob), download: moduleKey + '.json'});
+      document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(a.href);
+    }
+
+    function exportCSV(moduleKey){
+      const schema = SCHEMAS[moduleKey];
+      const storeKey = STORE_KEYS[moduleKey];
+      const data = loadData(storeKey);
+      const esc = (v)=>(''+(v??'')).replace(/"/g,'""');
+      let csv = schema.join(',') + '\n';
+      data.forEach(r=>{
+        csv += schema.map(k=>`"${esc(r[k])}"`).join(',') + '\n';
+      });
+      const blob = new Blob([csv], {type:'text/csv;charset=utf-8;'});
+      const a = el('a', {href: URL.createObjectURL(blob), download: moduleKey + '.csv'});
+      document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(a.href);
+    }
+
+    function importJSON(moduleKey, file){
+      const reader = new FileReader();
+      reader.onload = () => {
+        try{
+          const parsed = JSON.parse(reader.result);
+          const arr = Array.isArray(parsed) ? parsed : parsed.data;
+          if (!Array.isArray(arr)) throw new Error('Không đúng định dạng');
+          saveData(STORE_KEYS[moduleKey], arr);
+          navigate(moduleKey);
+        }catch(e){ alert('Lỗi nhập JSON: ' + e.message); }
+      };
+      reader.readAsText(file);
+    }
+
+    function importCSV(moduleKey, file){
+      const schema = SCHEMAS[moduleKey];
+      const reader = new FileReader();
+      reader.onload = () => {
+        try{
+          const lines = reader.result.split(/\r?\n/).filter(x=>x.trim().length);
+          const header = lines[0].split(',').map(h=>h.replace(/^"|"$/g,''));
+          const idxMap = schema.map(h=>header.indexOf(h));
+          const data = [];
+          for (let i=1;i<lines.length;i++){
+            const cols = lines[i].match(/("([^"]|"")*"|[^,]+)/g) || [];
+            const row = {};
+            schema.forEach((h, j)=>{
+              const idx = idxMap[j];
+              let val = idx>=0 ? cols[idx] || '' : '';
+              val = val.replace(/^"|"$/g,'').replace(/""/g,'"');
+              row[h] = val;
+            });
+            data.push(row);
+          }
+          saveData(STORE_KEYS[moduleKey], data);
+          navigate(moduleKey);
+        }catch(e){ alert('Lỗi nhập CSV: ' + e.message); }
+      };
+      reader.readAsText(file);
+    }
+
+    // --- Settings import/export/clear ---
+    function exportAll(){
+      const payload = {};
+      Object.entries(STORE_KEYS).forEach(([moduleKey, storeKey])=>{
+        payload[moduleKey] = loadData(storeKey);
+      });
+      const blob = new Blob([JSON.stringify(payload, null, 2)], {type:'application/json'});
+      const a = el('a', {href: URL.createObjectURL(blob), download: 'backup_yhgd.json'});
+      document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(a.href);
+    }
+
+    function importAll(file){
+      const reader = new FileReader();
+      reader.onload = ()=>{
+        try{
+          const obj = JSON.parse(reader.result);
+          Object.entries(STORE_KEYS).forEach(([moduleKey, storeKey])=>{
+            if (Array.isArray(obj[moduleKey])) saveData(storeKey, obj[moduleKey]);
+          });
+          alert('Khôi phục dữ liệu thành công.');
+          navigate(currentTab);
+        }catch(e){ alert('Lỗi nhập: ' + e.message); }
+      };
+      reader.readAsText(file);
+    }
+
+    function clearAll(){
+      if (!confirm('Xoá toàn bộ dữ liệu cục bộ?')) return;
+      Object.values(STORE_KEYS).forEach(k=>localStorage.removeItem(k));
+      navigate(currentTab);
+    }
+
+    // --- Navigation & rendering ---
+    const modules = [
+      "Ho_gia_dinh","Ca_nhan","Danh_muc_van_de","Ke_hoach_cham_soc","Benh_man",
+      "Nhom_dac_thu","Tham_ho","Chuyen_tuyen","Bao_cao_thang","Cai_dat"
+    ];
+    let currentTab = modules[0];
+
+    function translateModuleLabel(key){
+      const map = {
+        Ho_gia_dinh: "Hộ gia đình",
+        Ca_nhan: "Cá nhân",
+        Danh_muc_van_de: "Danh mục vấn đề sức khỏe",
+        Ke_hoach_cham_soc: "Kế hoạch chăm sóc",
+        Benh_man: "Bệnh mạn",
+        Nhom_dac_thu: "Nhóm đặc thù",
+        Tham_ho: "Thăm hộ",
+        Chuyen_tuyen: "Chuyển tuyến",
+        Bao_cao_thang: "Báo cáo tháng",
+        Cai_dat: "Cài đặt"
+      };
+      return map[key] || key;
+    }
+
+    function renderTabs(){
+      const tabs = document.getElementById('tabs');
+      tabs.innerHTML='';
+      modules.forEach(m=>{
+        const btn = el('button', {class:'tab-btn' + (m===currentTab?' active':''), onclick:()=>navigate(m)}, translateModuleLabel(m));
+        tabs.appendChild(btn);
+      });
+    }
+
+    function renderSettings(){
+      const wrap = el('div', {class:'grid'},
+        el('div', {}, el('div', {class:'hint'}, 'Xuất toàn bộ dữ liệu (JSON):')),
+        el('button', {class:'btn primary', onclick:exportAll}, 'Xuất tất cả'),
+        el('div', {}, el('div', {class:'hint'}, 'Nhập toàn bộ dữ liệu (JSON từ Xuất tất cả):')),
+        el('input', {type:'file', accept:'.json', onchange:(e)=>importAll(e.target.files[0])}),
+        el('div', {}, el('div', {class:'hint'}, 'Xoá toàn bộ dữ liệu tại máy này:')),
+        el('button', {class:'btn', onclick:clearAll}, 'Xoá tất cả (cục bộ)')
+      );
+      return wrap;
+    }
+
+    function navigate(tab){
+      currentTab = tab;
+      renderTabs();
+      const content = document.getElementById('content');
+      content.innerHTML='';
+      if (tab === 'Cai_dat'){
+        content.appendChild(renderSettings());
+      } else {
+        content.appendChild(renderTable(tab));
+      }
+    }
+
+    // Init
+    navigate(currentTab);
+  </script>
+</body>
+</html>
